@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>For You</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      background-color: #000000;
+      overflow: hidden;
+      display: flex; flex-direction: column;
+      justify-content: center; align-items: center;
+      font-family: 'Courier New', Courier, monospace;
+      user-select: none; -webkit-user-select: none;
+      touch-action: none;
+    }
+    pre {
+      color: #ff2a6d; font-weight: bold;
+      line-height: 1.05; letter-spacing: 1px;
+      text-align: center;
+      text-shadow: 0 0 8px rgba(255, 42, 109, 0.5);
+      transition: text-shadow 0.08s ease-out;
+      position: relative; z-index: 1;
+    }
+    #ascii-text {
+      margin-top: 16px; font-size: 13px;
+      font-weight: normal; line-height: 1.05;
+      letter-spacing: 0px; opacity: 0.9;
+    }
+    .particle {
+      position: fixed; pointer-events: none;
+      color: #ff2a6d; font-family: 'Courier New', Courier, monospace;
+      font-weight: bold; text-shadow: 0 0 8px rgba(255, 42, 109, 0.9);
+      z-index: 10; transform: translate(-50%, -50%);
+      will-change: transform, opacity;
+    }
+    #hold-ring { position: fixed; pointer-events: none; z-index: 15; display: none; }
+    .ring-dot {
+      position: fixed; pointer-events: none;
+      color: #ff2a6d; font-family: 'Courier New', Courier, monospace;
+      font-weight: bold; font-size: 14px;
+      text-shadow: 0 0 8px rgba(255, 42, 109, 0.9);
+      transform: translate(-50%, -50%);
+    }
+    @media (max-width: 600px) {
+      #ascii-text { font-size: 10px; margin-top: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <pre id="ascii-canvas"></pre>
+  <pre id="ascii-text">
+│  ┌─┐   ┌─┐   ┬ ┬┌─┐┬ ┬
+│  │ │\ /├─    └┬┘│ ││ │
+└─┘└─┘ ∨ └─┘    ┴ └─┘└─┘
+  </pre>
+  <div id="hold-ring"></div>
+  <audio id="bg-music" src="music.mp3" loop preload="auto"></audio>
+
+  <script>
+    const pre = document.getElementById('ascii-canvas');
+    const audio = document.getElementById('bg-music');
+    const holdRing = document.getElementById('hold-ring');
+
+    let audioCtx = null, analyser = null, dataArray = null, musicStarted = false;
+    let cols = 80, rows = 36;
+    let targetX = 0, targetY = 0, currentX = 0, currentY = 0;
+    let blinkProgress = 0, isBlinking = false, blinkDir = 1;
+    let lastTrailTime = 0;
+
+    const HOLD_DURATION = 2000, RING_SEGMENTS = 16, RING_RADIUS = 34;
+    let isHolding = false, holdStartTime = 0, holdTriggered = false, holdX = 0, holdY = 0;
+
+    const ringDots = [];
+    for (let i = 0; i < RING_SEGMENTS; i++) {
+      const dot = document.createElement('span');
+      dot.className = 'ring-dot';
+      dot.textContent = '*';
+      holdRing.appendChild(dot);
+      ringDots.push(dot);
+    }
+
+    const stars = Array.from({ length: 45 }, () => ({
+      x: Math.random(), y: Math.random(),
+      speed: 0.0003 + Math.random() * 0.0006,
+      char: ['.', '·', '+', '*'][Math.floor(Math.random() * 4)]
+    }));
+
+    function spawnTrail(x, y) {
+      const now = performance.now();
+      if (now - lastTrailTime < 35) return;
+      lastTrailTime = now;
+      const el = document.createElement('span');
+      el.className = 'particle';
+      const chars = ['+', '·', '*', '♥'];
+      el.textContent = chars[Math.floor(Math.random() * chars.length)];
+      el.style.left = x + 'px'; el.style.top = y + 'px';
+      el.style.fontSize = (10 + Math.random() * 6) + 'px';
+      document.body.appendChild(el);
+      const dx = (Math.random() - 0.5) * 18, dy = (Math.random() - 0.5) * 18;
+      if (el.animate) {
+        el.animate([
+          { opacity: 0.9, transform: 'translate(-50%, -50%) scale(1)' },
+          { opacity: 0, transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.4)` }
+        ], { duration: 550, easing: 'ease-out' }).onfinish = () => el.remove();
+      } else {
+        setTimeout(() => el.remove(), 550);
+      }
+    }
+
+    function spawnHoldHeart(x, y) {
+      if (navigator.vibrate) navigator.vibrate(45);
+      const h = document.createElement('span');
+      h.className = 'particle'; h.textContent = '♥';
+      h.style.left = x + 'px'; h.style.top = y + 'px'; h.style.fontSize = '36px';
+      document.body.appendChild(h);
+      if (h.animate) {
+        h.animate([
+          { opacity: 0, transform: 'translate(-50%, -50%) scale(0.3)' },
+          { opacity: 1, transform: 'translate(-50%, calc(-50% - 45px)) scale(1.45)', offset: 0.35 },
+          { opacity: 0, transform: 'translate(-50%, calc(-50% - 125px)) scale(1.0)' }
+        ], { duration: 1200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }).onfinish = () => h.remove();
+      }
+
+      const sparks = ['♥', '*', '+'];
+      for (let i = 0; i < 8; i++) {
+        const s = document.createElement('span');
+        s.className = 'particle'; s.textContent = sparks[i % 3];
+        s.style.left = x + 'px'; s.style.top = y + 'px'; s.style.fontSize = '14px';
+        document.body.appendChild(s);
+        const angle = (Math.PI * 2 * i) / 8, dist = 42 + Math.random() * 25;
+        const dx = Math.cos(angle) * dist, dy = Math.sin(angle) * dist - 30;
+        if (s.animate) {
+          s.animate([
+            { opacity: 1, transform: 'translate(-50%, -50%) scale(0.8)' },
+            { opacity: 0, transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.3)` }
+          ], { duration: 850, easing: 'ease-out' }).onfinish = () => s.remove();
+        }
+      }
+    }
+
+    function updateHoldRing(now) {
+      if (!isHolding || holdTriggered) { holdRing.style.display = 'none'; return; }
+      const progress = Math.min(1, (now - holdStartTime) / HOLD_DURATION);
+      const activeCount = Math.floor(progress * RING_SEGMENTS);
+      holdRing.style.display = 'block';
+      for (let i = 0; i < RING_SEGMENTS; i++) {
+        const angle = -Math.PI / 2 + (Math.PI * 2 * i) / RING_SEGMENTS;
+        const dot = ringDots[i];
+        dot.style.left = (holdX + Math.cos(angle) * RING_RADIUS) + 'px';
+        dot.style.top = (holdY + Math.sin(angle) * RING_RADIUS) + 'px';
+        dot.style.opacity = i <= activeCount ? '1' : '0.18';
+        dot.textContent = i <= activeCount ? (i === activeCount ? '♥' : '*') : '·';
+      }
+      if (progress >= 1 && !holdTriggered) {
+        holdTriggered = true; holdRing.style.display = 'none';
+        spawnHoldHeart(holdX, holdY);
+      }
+    }
+
+    function setupAudio() {
+      if (audioCtx) return;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AC();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 128;
+        const src = audioCtx.createMediaElementSource(audio);
+        src.connect(analyser);
+        analyser.connect(audioCtx.destination);
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+      } catch (e) { audioCtx = null; }
+    }
+
+    function getBassLevel() {
+      if (!analyser || !musicStarted || !dataArray) return 0;
+      analyser.getByteFrequencyData(dataArray);
+      let sum = 0;
+      for (let i = 0; i < 6; i++) sum += dataArray[i];
+      return sum / (6 * 255);
+    }
+
+    function resize() {
+      const w = window.innerWidth || document.documentElement.clientWidth || 1000;
+      const h = window.innerHeight || document.documentElement.clientHeight || 700;
+      const isMobile = w < 600;
+      const fontSize = isMobile ? 8 : 13;
+      pre.style.fontSize = fontSize + 'px';
+      cols = Math.max(40, Math.min(110, Math.floor(w / (fontSize * 0.62))));
+      rows = Math.max(20, Math.min(48, Math.floor((h * 0.78) / (fontSize * 1.05))));
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function updatePointer(x, y) {
+      holdX = x; holdY = y;
+      const w = window.innerWidth || 1000;
+      const h = window.innerHeight || 700;
+      targetX = ((x / w) * 2 - 1) * 0.35;
+      targetY = ((y / h) * 2 - 1) * 0.28;
+      spawnTrail(x, y);
+    }
+    window.addEventListener('mousemove', e => updatePointer(e.clientX, e.clientY));
+    window.addEventListener('touchmove', e => {
+      if (e.touches.length) updatePointer(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+
+    function startHold(x, y) {
+      holdX = x; holdY = y; isHolding = true; holdTriggered = false;
+      holdStartTime = performance.now();
+      if (!musicStarted) {
+        setupAudio();
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        audio.play().then(() => { musicStarted = true; }).catch(() => {});
+      }
+      if (!isBlinking) { isBlinking = true; blinkDir = 1; }
+    }
+    function cancelHold() { isHolding = false; holdRing.style.display = 'none'; }
+
+    window.addEventListener('mousedown', e => startHold(e.clientX, e.clientY));
+    window.addEventListener('mouseup', cancelHold);
+    window.addEventListener('mouseleave', cancelHold);
+    window.addEventListener('touchstart', e => {
+      if (e.touches.length) startHold(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    window.addEventListener('touchend', cancelHold);
+    window.addEventListener('touchcancel', cancelHold);
+
+    setInterval(() => {
+      if (Math.random() < 0.35 && !isBlinking) { isBlinking = true; blinkDir = 1; }
+    }, 3500);
+
+    function render(time) {
+      updateHoldRing(time);
+      currentX += (targetX - currentX) * 0.1;
+      currentY += (targetY - currentY) * 0.1;
+      if (isBlinking) {
+        blinkProgress += 0.18 * blinkDir;
+        if (blinkProgress >= 1) { blinkProgress = 1; blinkDir = -1; }
+        else if (blinkProgress <= 0) { blinkProgress = 0; isBlinking = false; }
+      }
+      const bass = getBassLevel();
+      const pulse = musicStarted && audioCtx
+        ? 0.92 + Math.pow(bass, 1.4) * 0.45
+        : 1 + Math.sin(time * 0.006) * 0.12;
+      pre.style.textShadow = `0 0 ${8 + Math.round(bass * 18)}px rgba(255, 42, 109, ${0.5 + bass * 0.4})`;
+      const openFactor = Math.max(0.02, 1 - blinkProgress);
+
+      const starMap = new Set(), starChars = {};
+      for (const s of stars) {
+        const sy = Math.floor(((s.y - time * s.speed) % 1 + 1) % 1 * rows);
+        const sx = Math.floor(s.x * cols);
+        const key = `${sx},${sy}`;
+        starMap.add(key); starChars[key] = s.char;
+      }
+
+      let output = '';
+      const aspect = (cols / rows) * 0.55;
+      for (let y = 0; y < rows; y++) {
+        const ny = (y / (rows - 1)) * 2 - 1;
+        for (let x = 0; x < cols; x++) {
+          const nx = ((x / (cols - 1)) * 2 - 1) * aspect;
+          const eyeMaxY = (1 - Math.pow(nx * 0.85, 2)) * 0.65 * openFactor;
+          if (Math.abs(nx) <= 1.15 && Math.abs(ny) <= eyeMaxY) {
+            if (eyeMaxY - Math.abs(ny) < 0.06) { output += '#'; continue; }
+            const hx = (nx - currentX) / (0.36 * pulse);
+            const hy = -(ny - currentY) / (0.36 * pulse) - 0.15;
+            const eq = Math.pow(hx * hx + hy * hy - 1, 3) - hx * hx * Math.pow(hy, 3);
+            if (eq <= 0) {
+              if (eq > -0.15) output += '@';
+              else {
+                const chars = ['♥', '*', '+', ':'];
+                output += chars[Math.floor(Math.abs(Math.sin(nx * 10 + time * 0.005)) * chars.length)];
+              }
+            } else {
+              output += (Math.sin(x * 0.5 + time * 0.002) * Math.cos(y * 0.5)) > 0.6 ? '.' : ' ';
+            }
+          } else {
+            const key = `${x},${y}`;
+            output += starMap.has(key) ? starChars[key] : ' ';
+          }
+        }
+        output += '\n';
+      }
+      pre.textContent = output;
+      requestAnimationFrame(render);
+    }
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
